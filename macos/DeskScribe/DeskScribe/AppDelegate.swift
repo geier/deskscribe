@@ -719,11 +719,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
 
             RecordingArchive.markStatus(.transcribed, id: archiveID, transcript: trimmed)
-            overlay.hide()
-            TranscriptHistoryStore.append(text: trimmed, appVariant: AppVariant.displayName)
-            let sendReturnAfterPaste = shouldSendReturnAfterPaste
-            shouldSendReturnAfterPaste = false
-            pasteIntoPreviousApp(trimmed, sendReturnAfterPaste: sendReturnAfterPaste)
+
+            let cleanup = AppSettings.cleanup
+            if cleanup.enabled && cleanup.isConfigured {
+                startCleanup(of: trimmed, settings: cleanup)
+                return
+            }
+            deliverTranscript(trimmed, rawText: nil)
 
         case .failure(let error):
             RecordingArchive.markStatus(.failed, id: archiveID)
@@ -733,6 +735,59 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             overlay.show("Transcription failed")
             overlay.hide(after: 2.0)
         }
+    }
+
+    /// Sends the transcript to the configured LLM endpoint before pasting. While this runs the
+    /// dictation still counts as transcribing, so Escape cancels and Return is remembered.
+    private func startCleanup(of text: String, settings: CleanupSettings) {
+        isTranscribing = true
+        let cleanupID = UUID()
+        finalTranscriptionID = cleanupID
+        setStatus("Cleaning up transcript")
+        overlay.show("Cleaning up...")
+        log.info("transcript cleanup started, characters=\(text.count), timeout=\(settings.timeout)s")
+
+        let startedAt = Date()
+        TranscriptCleanupService.clean(
+            text: text,
+            vocabulary: AppSettings.vocabulary,
+            settings: settings,
+            apiKey: CleanupKeychain.apiKey()
+        ) { [weak self] result in
+            DispatchQueue.main.async {
+                self?.handleCleanup(result, rawText: text, cleanupID: cleanupID, startedAt: startedAt)
+            }
+        }
+    }
+
+    private func handleCleanup(_ result: Result<String, Error>, rawText: String, cleanupID: UUID, startedAt: Date) {
+        guard finalTranscriptionID == cleanupID else {
+            log.info("ignored stale transcript cleanup result")
+            return
+        }
+        finalTranscriptionID = nil
+        isTranscribing = false
+        setStatus(readyStatusText())
+        let elapsed = Self.formatDuration(Date().timeIntervalSince(startedAt))
+
+        switch result {
+        case .success(let cleaned):
+            log.info("transcript cleanup succeeded in \(elapsed), characters=\(rawText.count)->\(cleaned.count)")
+            deliverTranscript(cleaned, rawText: rawText)
+        case .failure(let error):
+            log.warning("transcript cleanup failed after \(elapsed); pasting raw transcript: \(error.localizedDescription)")
+            deliverTranscript(rawText, rawText: nil)
+            overlay.show("Cleanup failed - pasted raw text")
+            overlay.hide(after: 1.5)
+        }
+    }
+
+    private func deliverTranscript(_ text: String, rawText: String?) {
+        overlay.hide()
+        TranscriptHistoryStore.append(text: text, appVariant: AppVariant.displayName, rawText: rawText)
+        let sendReturnAfterPaste = shouldSendReturnAfterPaste
+        shouldSendReturnAfterPaste = false
+        pasteIntoPreviousApp(text, sendReturnAfterPaste: sendReturnAfterPaste)
     }
 
     private func pasteIntoPreviousApp(_ text: String, sendReturnAfterPaste: Bool) {

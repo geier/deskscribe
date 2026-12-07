@@ -22,6 +22,7 @@
 		B1000000000000000000000E /* VocabularySupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000022 /* VocabularySupport.swift */; };
 		B1000000000000000000000F /* TranscriptHistoryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000023 /* TranscriptHistoryStore.swift */; };
 		B10000000000000000000011 /* RecordingArchive.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000024 /* RecordingArchive.swift */; };
+		B10000000000000000000012 /* TranscriptCleanup.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000025 /* TranscriptCleanup.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -43,6 +44,7 @@
 		A10000000000000000000022 /* VocabularySupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VocabularySupport.swift; sourceTree = "<group>"; };
 		A10000000000000000000023 /* TranscriptHistoryStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TranscriptHistoryStore.swift; sourceTree = "<group>"; };
 		A10000000000000000000024 /* RecordingArchive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordingArchive.swift; sourceTree = "<group>"; };
+		A10000000000000000000025 /* TranscriptCleanup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TranscriptCleanup.swift; sourceTree = "<group>"; };
 		B10000000000000000000010 /* DeskScribe.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = DeskScribe.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -93,6 +95,7 @@
 				A10000000000000000000022 /* VocabularySupport.swift */,
 				A10000000000000000000023 /* TranscriptHistoryStore.swift */,
 				A10000000000000000000024 /* RecordingArchive.swift */,
+				A10000000000000000000025 /* TranscriptCleanup.swift */,
 				A10000000000000000000021 /* DeskScribeIcon.icns */,
 			);
 			path = DeskScribe;
@@ -180,6 +183,7 @@
 				B1000000000000000000000E /* VocabularySupport.swift in Sources */,
 				B1000000000000000000000F /* TranscriptHistoryStore.swift in Sources */,
 				B10000000000000000000011 /* RecordingArchive.swift in Sources */,
+				B10000000000000000000012 /* TranscriptCleanup.swift in Sources */,
 				B1000000000000000000000C /* NativeONNXBridge.m in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

@@ -99,6 +99,11 @@ enum AppSettings {
     private static let modelFileKey = "model.file"
     private static let vocabularyWordsKey = "vocabulary.words"
     private static let restorePasteboardAfterPasteKey = "pasteboard.restoreAfterPaste"
+    private static let cleanupEnabledKey = "cleanup.enabled"
+    private static let cleanupBaseURLKey = "cleanup.baseURL"
+    private static let cleanupModelKey = "cleanup.model"
+    private static let cleanupPromptKey = "cleanup.prompt"
+    private static let cleanupTimeoutKey = "cleanup.timeout"
 
     static var hotKey: HotKeySettings {
         get {
@@ -160,6 +165,32 @@ enum AppSettings {
         }
         set {
             UserDefaults.standard.set(newValue, forKey: restorePasteboardAfterPasteKey)
+        }
+    }
+
+    static var cleanup: CleanupSettings {
+        get {
+            let defaults = UserDefaults.standard
+            let storedTimeout = defaults.double(forKey: cleanupTimeoutKey)
+            return CleanupSettings(
+                enabled: defaults.bool(forKey: cleanupEnabledKey),
+                baseURL: defaults.string(forKey: cleanupBaseURLKey) ?? CleanupSettings.defaultBaseURL,
+                model: defaults.string(forKey: cleanupModelKey) ?? "",
+                prompt: defaults.string(forKey: cleanupPromptKey) ?? CleanupSettings.defaultPrompt,
+                timeout: storedTimeout > 0 ? min(max(storedTimeout, 2), 120) : CleanupSettings.defaultTimeout
+            )
+        }
+        set {
+            let defaults = UserDefaults.standard
+            defaults.set(newValue.enabled, forKey: cleanupEnabledKey)
+            defaults.set(newValue.baseURL.trimmingCharacters(in: .whitespacesAndNewlines), forKey: cleanupBaseURLKey)
+            defaults.set(newValue.model.trimmingCharacters(in: .whitespacesAndNewlines), forKey: cleanupModelKey)
+            if newValue.prompt.trimmingCharacters(in: .whitespacesAndNewlines) == CleanupSettings.defaultPrompt.trimmingCharacters(in: .whitespacesAndNewlines) {
+                defaults.removeObject(forKey: cleanupPromptKey)
+            } else {
+                defaults.set(newValue.prompt, forKey: cleanupPromptKey)
+            }
+            defaults.set(newValue.timeout, forKey: cleanupTimeoutKey)
         }
     }
 

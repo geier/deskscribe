@@ -76,6 +76,14 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate, N
     private let vocabularyReplacementField = NSTextField(string: "")
     private let vocabularyStatusLabel = NSTextField(labelWithString: "")
     private let historyTableView = NSTableView()
+    private let cleanupEnabledCheckbox = NSButton(checkboxWithTitle: "Clean up transcripts with an LLM before pasting", target: nil, action: nil)
+    private let cleanupBaseURLField = NSTextField(string: "")
+    private let cleanupModelField = NSTextField(string: "")
+    private let cleanupAPIKeyField = NSSecureTextField(string: "")
+    private let cleanupTimeoutField = NSTextField(string: "")
+    private let cleanupPromptView = NSTextView()
+    private let cleanupStatusLabel = NSTextField(wrappingLabelWithString: "")
+    private var loadedCleanupAPIKey = ""
     private let statsLabel = NSTextField(wrappingLabelWithString: "")
     private var modelRepoRow: NSStackView?
     private var modelFileRow: NSStackView?
@@ -142,6 +150,7 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate, N
         tabView.addTabViewItem(tab(title: "General", view: generalPane()))
         tabView.addTabViewItem(tab(title: "Model", view: modelPane()))
         tabView.addTabViewItem(tab(title: "Vocabulary", view: vocabularyPane()))
+        tabView.addTabViewItem(tab(title: "Cleanup", view: cleanupPane()))
         tabView.addTabViewItem(tab(title: "History & Stats", view: historyPane()))
 
         let buttons = NSStackView()
@@ -293,6 +302,106 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate, N
         return wrapper
     }
 
+    private func cleanupPane() -> NSView {
+        let stack = paneStack()
+        stack.spacing = 10
+        guard let wrapper = stack.superview else { return stack }
+
+        cleanupBaseURLField.placeholderString = CleanupSettings.defaultBaseURL
+        cleanupModelField.placeholderString = "e.g. gpt-4.1-mini"
+        cleanupAPIKeyField.placeholderString = "Stored in your Keychain; leave empty for local servers"
+        cleanupTimeoutField.placeholderString = "10"
+        cleanupBaseURLField.widthAnchor.constraint(equalToConstant: 460).isActive = true
+        cleanupModelField.widthAnchor.constraint(equalToConstant: 300).isActive = true
+        cleanupTimeoutField.widthAnchor.constraint(equalToConstant: 50).isActive = true
+        cleanupAPIKeyField.widthAnchor.constraint(equalToConstant: 460).isActive = true
+
+        cleanupPromptView.isRichText = false
+        cleanupPromptView.font = .systemFont(ofSize: 11)
+        cleanupPromptView.isAutomaticQuoteSubstitutionEnabled = false
+        cleanupPromptView.isAutomaticDashSubstitutionEnabled = false
+        cleanupPromptView.isVerticallyResizable = true
+        cleanupPromptView.autoresizingMask = [.width]
+        cleanupPromptView.textContainer?.widthTracksTextView = true
+        let promptScroll = NSScrollView()
+        promptScroll.documentView = cleanupPromptView
+        promptScroll.hasVerticalScroller = true
+        promptScroll.borderType = .bezelBorder
+        promptScroll.widthAnchor.constraint(equalToConstant: 460).isActive = true
+        promptScroll.heightAnchor.constraint(equalToConstant: 110).isActive = true
+
+        let resetPrompt = NSButton(title: "Reset Prompt", target: self, action: #selector(resetCleanupPrompt))
+        let test = NSButton(title: "Test", target: self, action: #selector(testCleanup))
+        cleanupStatusLabel.textColor = .secondaryLabelColor
+        cleanupStatusLabel.font = .systemFont(ofSize: 11)
+        cleanupStatusLabel.widthAnchor.constraint(equalToConstant: 460).isActive = true
+
+        let privacy = NSTextField(wrappingLabelWithString: "When enabled, each transcript is sent to the configured server. Works with any OpenAI-compatible API (OpenAI, OpenRouter, LM Studio, Ollama, gateways). If cleanup fails or times out, the raw transcript is pasted.")
+        privacy.textColor = .secondaryLabelColor
+        privacy.font = .systemFont(ofSize: 11)
+        privacy.widthAnchor.constraint(equalToConstant: 560).isActive = true
+
+        let timeoutLabel = NSTextField(labelWithString: "Timeout (s)")
+        stack.addArrangedSubview(row(label: "Cleanup", control: cleanupEnabledCheckbox))
+        stack.addArrangedSubview(row(label: "Base URL", control: cleanupBaseURLField))
+        stack.addArrangedSubview(row(label: "Model", control: horizontalControls([cleanupModelField, timeoutLabel, cleanupTimeoutField])))
+        stack.addArrangedSubview(row(label: "API key", control: cleanupAPIKeyField))
+        stack.addArrangedSubview(row(label: "Prompt", control: promptScroll))
+        stack.addArrangedSubview(row(label: "", control: horizontalControls([resetPrompt, test])))
+        stack.addArrangedSubview(row(label: "", control: cleanupStatusLabel))
+        stack.addArrangedSubview(privacy)
+        return wrapper
+    }
+
+    private func cleanupSettingsFromFields() -> CleanupSettings {
+        let timeout = Double(cleanupTimeoutField.stringValue.trimmingCharacters(in: .whitespaces)) ?? CleanupSettings.defaultTimeout
+        let baseURL = cleanupBaseURLField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        return CleanupSettings(
+            enabled: cleanupEnabledCheckbox.state == .on,
+            baseURL: baseURL.isEmpty ? CleanupSettings.defaultBaseURL : baseURL,
+            model: cleanupModelField.stringValue,
+            prompt: cleanupPromptView.string,
+            timeout: min(max(timeout, 2), 120)
+        )
+    }
+
+    private func loadCleanupSettings(_ settings: CleanupSettings) {
+        cleanupEnabledCheckbox.state = settings.enabled ? .on : .off
+        cleanupBaseURLField.stringValue = settings.baseURL
+        cleanupModelField.stringValue = settings.model
+        cleanupTimeoutField.stringValue = String(format: "%g", settings.timeout)
+        cleanupPromptView.string = settings.prompt
+    }
+
+    @objc private func resetCleanupPrompt() {
+        cleanupPromptView.string = CleanupSettings.defaultPrompt
+    }
+
+    @objc private func testCleanup() {
+        let settings = cleanupSettingsFromFields()
+        guard settings.isConfigured else {
+            cleanupStatusLabel.stringValue = TranscriptCleanupError.notConfigured.localizedDescription
+            return
+        }
+        let sample = "äh also ich wollte ähm nur kurz sagen dass das meeting morgen um drei uhr ist ok"
+        cleanupStatusLabel.stringValue = "Testing..."
+        TranscriptCleanupService.clean(
+            text: sample,
+            vocabulary: AppSettings.vocabulary,
+            settings: settings,
+            apiKey: cleanupAPIKeyField.stringValue
+        ) { [weak self] result in
+            DispatchQueue.main.async {
+                switch result {
+                case .success(let cleaned):
+                    self?.cleanupStatusLabel.stringValue = "OK: \(cleaned)"
+                case .failure(let error):
+                    self?.cleanupStatusLabel.stringValue = "Error: \(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
     private func historyPane() -> NSView {
         let stack = paneStack()
         guard let wrapper = stack.superview else { return stack }
@@ -385,6 +494,10 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate, N
         vocabularyTableView.reloadData()
         updateVocabularyStatus()
         loadLaunchAtLoginState()
+        loadCleanupSettings(AppSettings.cleanup)
+        loadedCleanupAPIKey = CleanupKeychain.apiKey() ?? ""
+        cleanupAPIKeyField.stringValue = loadedCleanupAPIKey
+        cleanupStatusLabel.stringValue = ""
         modelPresetPopup.selectItem(withTitle: Self.title(for: model))
         updateModelDetails()
         updateModelFieldsVisibility()
@@ -638,6 +751,12 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate, N
         vocabularyTableView.reloadData()
         updateVocabularyStatus()
         restorePasteboardCheckbox.state = AppSettings.defaultRestorePasteboardAfterPaste ? .on : .off
+        var cleanup = cleanupSettingsFromFields()
+        cleanup.enabled = false
+        cleanup.baseURL = CleanupSettings.defaultBaseURL
+        cleanup.prompt = CleanupSettings.defaultPrompt
+        cleanup.timeout = CleanupSettings.defaultTimeout
+        loadCleanupSettings(cleanup)
         modelPresetPopup.selectItem(withTitle: Self.defaultModelTitle)
         updateModelDetails()
         updateModelFieldsVisibility()
@@ -663,6 +782,12 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate, N
         AppSettings.model = model
         AppSettings.vocabulary = vocabulary
         AppSettings.restorePasteboardAfterPaste = restorePasteboardCheckbox.state == .on
+        AppSettings.cleanup = cleanupSettingsFromFields()
+        let apiKey = cleanupAPIKeyField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        if apiKey != loadedCleanupAPIKey {
+            CleanupKeychain.setAPIKey(apiKey.isEmpty ? nil : apiKey)
+            loadedCleanupAPIKey = apiKey
+        }
         endCapture()
         if capturedHotKey != previousHotKey || selectedTriggerMode != previousTriggerMode || model != previousModel {
             onSave(capturedHotKey, selectedTriggerMode, model, vocabulary, AppSettings.restorePasteboardAfterPaste)
