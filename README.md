@@ -43,6 +43,8 @@ The app installs as:
 - Shows live partial transcription while recording.
 - Pastes the final transcript into the previously active app.
 - Supports custom hotkeys, trigger mode, model selection, vocabulary replacement rules, transcript history, and launch-at-login.
+- Keeps recent recordings on disk for 24 hours, so a dictation cancelled by accident with `Escape` can be transcribed and pasted again from the menu under **Recent Recordings**.
+- Optionally cleans up transcripts (filler words, punctuation) with an LLM through any OpenAI-compatible API before pasting (**Preferences > Cleanup**, off by default).
 
 ## Models
 
@@ -57,6 +59,10 @@ Each model package is distributed as a ZIP plus manifest and SHA256 checksum. Th
 ## Privacy
 
 DeskScribe records audio only while dictation is active and runs speech recognition locally. Model packages are downloaded on demand from Hugging Face and reused from local storage.
+
+The last 10 recordings from the past 24 hours are kept in `~/Library/Application Support/DeskScribe/Recordings/` for recovery and are deleted automatically after that.
+
+Transcript cleanup is disabled by default. When you enable it, each transcript is sent to the server you configure; the API key is stored in your macOS Keychain.
 
 ## Documentation
 
