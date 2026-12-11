@@ -48,9 +48,26 @@ def rotate_half(x: torch.Tensor) -> torch.Tensor:
     return torch.cat((-x[..., half:], x[..., :half]), dim=-1)
 
 
+class PointwiseConvAsLinear(nn.Module):
+    """A kernel-size-1 Conv1d expressed as a MatMul, so int8 weight-only quantization covers it."""
+
+    def __init__(self, conv: nn.Conv1d):
+        super().__init__()
+        assert conv.kernel_size == (1,) and conv.groups == 1, conv
+        self.weight = nn.Parameter(conv.weight.detach().squeeze(-1).clone(), requires_grad=False)
+        self.bias = None if conv.bias is None else nn.Parameter(conv.bias.detach().clone(), requires_grad=False)
+
+    def forward(self, hidden_states: torch.Tensor) -> torch.Tensor:
+        # [batch, channels, time] -> [batch, out_channels, time]
+        return nn.functional.linear(hidden_states.transpose(1, 2), self.weight, self.bias).transpose(1, 2)
+
+
 class EncoderExport(nn.Module):
     def __init__(self, model):
         super().__init__()
+        for block in model.model.encoder.layers:
+            block.conv.pointwise_conv1 = PointwiseConvAsLinear(block.conv.pointwise_conv1)
+            block.conv.pointwise_conv2 = PointwiseConvAsLinear(block.conv.pointwise_conv2)
         self.encoder = model.model.encoder
         self.projector = model.model.multi_modal_projector
         self.layers = model.model.decoder.layers
@@ -141,6 +158,7 @@ class DecoderStepExport(nn.Module):
 
 
 def export_graph(module, args, path: Path, input_names, output_names, dynamic_axes) -> None:
+    existing = set(path.parent.iterdir())
     torch.onnx.export(
         module,
         args,
@@ -153,6 +171,11 @@ def export_graph(module, args, path: Path, input_names, output_names, dynamic_ax
         do_constant_folding=True,
     )
     consolidate_external_data(path)
+    # Above 2 GB, torch writes one external file per tensor; the consolidated graph no longer needs them.
+    keep = {path, path.parent / (path.name + ".data")}
+    for leftover in set(path.parent.iterdir()) - existing - keep:
+        if leftover.is_file():
+            leftover.unlink()
 
 
 def consolidate_external_data(path: Path) -> None:
@@ -160,12 +183,9 @@ def consolidate_external_data(path: Path) -> None:
     import onnx
 
     model = onnx.load(str(path), load_external_data=True)
-    stray = [p for p in path.parent.iterdir() if p.is_file() and p.suffix == "" and p.name != path.name]
     data_name = path.name + ".data"
     (path.parent / data_name).unlink(missing_ok=True)
     onnx.save_model(model, str(path), save_as_external_data=True, all_tensors_to_one_file=True, location=data_name, size_threshold=1024)
-    for leftover in stray:
-        leftover.unlink(missing_ok=True)
 
 
 def quantize_int8(path: Path) -> None:
