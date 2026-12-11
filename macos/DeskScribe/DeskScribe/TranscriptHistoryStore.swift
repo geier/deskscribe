@@ -7,6 +7,8 @@ struct TranscriptHistoryEntry: Codable, Equatable {
     var characterCount: Int
     var wordCount: Int
     var appVariant: String
+    /// The uncleaned transcript when LLM cleanup changed the text.
+    var rawText: String?
 }
 
 struct UsageStats: Equatable {
@@ -37,7 +39,7 @@ enum TranscriptHistoryStore {
         }
     }
 
-    static func append(text: String, appVariant: String) {
+    static func append(text: String, appVariant: String, rawText: String? = nil) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         var entries = load()
@@ -48,7 +50,8 @@ enum TranscriptHistoryStore {
                 text: trimmed,
                 characterCount: trimmed.count,
                 wordCount: wordCount(trimmed),
-                appVariant: appVariant
+                appVariant: appVariant,
+                rawText: rawText.flatMap { $0 == trimmed ? nil : $0 }
             ),
             at: 0
         )

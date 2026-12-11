@@ -3,7 +3,7 @@ import AVFoundation
 import ApplicationServices
 import Carbon.HIToolbox
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private struct SavedPasteboardItem {
         let dataByType: [(NSPasteboard.PasteboardType, Data)]
     }
@@ -11,6 +11,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let statusMenuItem = NSMenuItem(title: "Status: Launching", action: nil, keyEquivalent: "")
     private let retryModelDownloadMenuItem = NSMenuItem(title: "Retry Model Download", action: #selector(retryModelDownload), keyEquivalent: "")
+    private let recentRecordingsMenuItem = NSMenuItem(title: "Recent Recordings", action: nil, keyEquivalent: "")
     private let log = DebugLog.shared
     private let overlay = TranscriptOverlay()
     private let audioRecorder = AudioRecorder()
@@ -30,6 +31,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var partialRequestStartedAt: Date?
     private var lastPartialText = ""
     private var finalTranscriptionID: UUID?
+    private var archiveRecordingID: UUID?
+    private var finalArchiveID: UUID?
     private var pendingPasteWorkItem: DispatchWorkItem?
     private var pendingPasteboardRestoreWorkItem: DispatchWorkItem?
     private var isCapturingHotKey = false
@@ -39,6 +42,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         log.info("application did finish launching")
+        RecordingArchive.recoverInterruptedAndPrune()
         setupMenu()
 
 #if DEBUG
@@ -120,7 +124,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         worker?.cancelPendingTranscriptions()
         if isRecording {
             audioRecorder.cancel()
+            RecordingArchive.markStatus(.cancelled, id: archiveRecordingID, duration: recordingStartedAt.map { Date().timeIntervalSince($0) })
         }
+        if isTranscribing {
+            RecordingArchive.markStatus(.cancelled, id: finalArchiveID)
+        }
+        archiveRecordingID = nil
+        finalArchiveID = nil
         isRecording = false
         isTranscribing = false
         finalTranscriptionID = nil
@@ -145,6 +155,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusMenuItem.isEnabled = false
         menu.addItem(statusMenuItem)
         menu.addItem(.separator())
+        recentRecordingsMenuItem.submenu = NSMenu(title: "Recent Recordings")
+        menu.addItem(recentRecordingsMenuItem)
+        menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "About \(AppVariant.displayName)", action: #selector(showAbout), keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: "Preferences...", action: #selector(openPreferences), keyEquivalent: ","))
         menu.addItem(NSMenuItem(title: "Check Permissions", action: #selector(checkPermissions), keyEquivalent: ""))
@@ -166,7 +179,123 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         for item in menu.items where item.action != nil {
             item.target = self
         }
+        menu.delegate = self
         statusItem.menu = menu
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        guard menu === statusItem.menu else { return }
+        rebuildRecentRecordingsMenu()
+    }
+
+    private func rebuildRecentRecordingsMenu() {
+        guard let submenu = recentRecordingsMenuItem.submenu else { return }
+        submenu.removeAllItems()
+
+        let entries = RecordingArchive.recent(limit: 5)
+        guard !entries.isEmpty else {
+            let empty = NSMenuItem(title: "No recent recordings", action: nil, keyEquivalent: "")
+            empty.isEnabled = false
+            submenu.addItem(empty)
+            return
+        }
+
+        let canRetranscribe = !isRecording && !isTranscribing
+        for entry in entries where entry.status != .recording {
+            let item = NSMenuItem(title: Self.menuTitle(for: entry), action: #selector(retranscribeRecording(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = entry.id
+            item.isEnabled = canRetranscribe
+            item.toolTip = "Transcribe this recording again and paste it into the frontmost app"
+            submenu.addItem(item)
+        }
+        submenu.addItem(.separator())
+        let reveal = NSMenuItem(title: "Show Recordings in Finder", action: #selector(showRecordingsInFinder), keyEquivalent: "")
+        reveal.target = self
+        submenu.addItem(reveal)
+    }
+
+    private static func menuTitle(for entry: RecordingEntry) -> String {
+        let formatter = DateFormatter()
+        if Calendar.current.isDateInToday(entry.createdAt) {
+            formatter.dateStyle = .none
+            formatter.timeStyle = .short
+        } else {
+            formatter.dateStyle = .short
+            formatter.timeStyle = .short
+        }
+        var parts = [formatter.string(from: entry.createdAt)]
+        if let duration = entry.duration {
+            let seconds = Int(duration.rounded())
+            parts.append(String(format: "%d:%02d", seconds / 60, seconds % 60))
+        }
+        if let preview = entry.transcriptPreview, !preview.isEmpty, entry.status == .transcribed {
+            parts.append(preview)
+        } else {
+            parts.append(entry.status.displayName)
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    @objc private func showRecordingsInFinder() {
+        try? FileManager.default.createDirectory(at: RecordingArchive.directoryURL, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(RecordingArchive.directoryURL)
+    }
+
+    @objc private func retranscribeRecording(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? UUID, let entry = RecordingArchive.entry(id: id) else { return }
+        log.info("re-transcription requested for archived recording \(id.uuidString)")
+
+        guard !isRecording && !isTranscribing else {
+            overlay.show("Busy - try again after the current dictation")
+            overlay.hide(after: 1.5)
+            return
+        }
+        guard worker?.isReady == true else {
+            overlay.show("ASR worker is still loading...")
+            overlay.hide(after: 1.2)
+            return
+        }
+
+        let frontmost = NSWorkspace.shared.frontmostApplication
+        previousApp = frontmost?.processIdentifier == ProcessInfo.processInfo.processIdentifier ? nil : frontmost
+        log.info("previous app: \(previousApp?.localizedName ?? "unknown")")
+
+        isTranscribing = true
+        let transcriptionID = UUID()
+        finalTranscriptionID = transcriptionID
+        finalArchiveID = id
+        lastPartialText = ""
+        setStatus("Transcribing recording")
+        overlay.show("Transcribing recording...")
+
+        let audioURL = entry.audioURL
+        let startedAt = Date()
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let samples: [Float]
+            do {
+                samples = try RecordingArchive.loadSamples16k(url: audioURL)
+            } catch {
+                DispatchQueue.main.async {
+                    self?.handleTranscription(.failure(error), transcriptionID: transcriptionID)
+                }
+                return
+            }
+
+            DispatchQueue.main.async {
+                guard let self, self.finalTranscriptionID == transcriptionID else { return }
+                guard !samples.isEmpty else {
+                    self.handleTranscription(.success(""), transcriptionID: transcriptionID)
+                    return
+                }
+                self.worker?.transcribe(samples: samples, vocabulary: AppSettings.vocabulary, priority: .final) { [weak self] result in
+                    DispatchQueue.main.async {
+                        self?.log.info("archived recording transcription completed in \(Self.formatDuration(Date().timeIntervalSince(startedAt)))")
+                        self?.handleTranscription(result, transcriptionID: transcriptionID)
+                    }
+                }
+            }
+        }
     }
 
     private func resolveRepoRoot() -> URL? {
@@ -350,7 +479,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             do {
                 self.previousApp = NSWorkspace.shared.frontmostApplication
                 self.log.info("previous app: \(self.previousApp?.localizedName ?? "unknown")")
-                try self.audioRecorder.start()
+                let archiveEntry = RecordingArchive.beginRecording()
+                do {
+                    try self.audioRecorder.start(archiveURL: archiveEntry?.audioURL)
+                } catch {
+                    RecordingArchive.delete(id: archiveEntry?.id)
+                    throw error
+                }
+                self.archiveRecordingID = archiveEntry?.id
                 self.isRecording = true
                 self.recordingStartedAt = Date()
                 self.recordingID = UUID()
@@ -382,9 +518,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         worker?.cancelPendingTranscriptions()
         let duration = recordingStartedAt.map { Date().timeIntervalSince($0) } ?? 0
         recordingStartedAt = nil
+        let archiveID = archiveRecordingID
+        archiveRecordingID = nil
 
         guard let wavURL = audioRecorder.stop() else {
             log.warning("recording stop returned no WAV URL")
+            RecordingArchive.delete(id: archiveID)
             shouldSendReturnAfterPaste = false
             setStatus(readyStatusText())
             overlay.hide(after: 0.2)
@@ -394,6 +533,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         guard duration >= 0.5 else {
             try? FileManager.default.removeItem(at: wavURL)
+            RecordingArchive.delete(id: archiveID)
             log.warning("recording ignored because it was too short")
             shouldSendReturnAfterPaste = false
             setStatus(readyStatusText())
@@ -402,9 +542,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
+        RecordingArchive.markStatus(.recording, id: archiveID, duration: duration)
+        RecordingArchive.prune()
         isTranscribing = true
         let transcriptionID = UUID()
         finalTranscriptionID = transcriptionID
+        finalArchiveID = archiveID
         setStatus("Transcribing")
         if lastPartialText.isEmpty {
             overlay.show("Finishing...")
@@ -426,6 +569,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         log.info("dictation cancelled with Escape")
         let wasRecording = isRecording
         let wasActive = isRecording || isTranscribing
+        if wasRecording {
+            RecordingArchive.markStatus(.cancelled, id: archiveRecordingID, duration: recordingStartedAt.map { Date().timeIntervalSince($0) })
+        } else if isTranscribing {
+            RecordingArchive.markStatus(.cancelled, id: finalArchiveID)
+        }
+        archiveRecordingID = nil
+        finalArchiveID = nil
         isRecording = false
         isTranscribing = false
         finalTranscriptionID = nil
@@ -447,8 +597,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         setStatus(readyStatusText())
         if wasActive {
-            overlay.show("Cancelled")
-            overlay.hide(after: 0.8)
+            overlay.show("Cancelled - recover via menu > Recent Recordings")
+            overlay.hide(after: 1.5)
         } else {
             overlay.hide()
         }
@@ -550,6 +700,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         finalTranscriptionID = nil
         isTranscribing = false
+        let archiveID = finalArchiveID
+        finalArchiveID = nil
 
         switch result {
         case .success(let text):
@@ -558,6 +710,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             setStatus(readyStatusText())
 
             guard !trimmed.isEmpty else {
+                RecordingArchive.markStatus(.empty, id: archiveID)
                 log.warning("transcription was empty")
                 shouldSendReturnAfterPaste = false
                 overlay.show("No transcript")
@@ -565,19 +718,76 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 return
             }
 
-            overlay.hide()
-            TranscriptHistoryStore.append(text: trimmed, appVariant: AppVariant.displayName)
-            let sendReturnAfterPaste = shouldSendReturnAfterPaste
-            shouldSendReturnAfterPaste = false
-            pasteIntoPreviousApp(trimmed, sendReturnAfterPaste: sendReturnAfterPaste)
+            RecordingArchive.markStatus(.transcribed, id: archiveID, transcript: trimmed)
+
+            let cleanup = AppSettings.cleanup
+            if cleanup.enabled && cleanup.isConfigured {
+                startCleanup(of: trimmed, settings: cleanup)
+                return
+            }
+            deliverTranscript(trimmed, rawText: nil)
 
         case .failure(let error):
+            RecordingArchive.markStatus(.failed, id: archiveID)
             shouldSendReturnAfterPaste = false
             log.error("transcription failed: \(error.localizedDescription)")
             setStatus("Error: \(error.localizedDescription)")
             overlay.show("Transcription failed")
             overlay.hide(after: 2.0)
         }
+    }
+
+    /// Sends the transcript to the configured LLM endpoint before pasting. While this runs the
+    /// dictation still counts as transcribing, so Escape cancels and Return is remembered.
+    private func startCleanup(of text: String, settings: CleanupSettings) {
+        isTranscribing = true
+        let cleanupID = UUID()
+        finalTranscriptionID = cleanupID
+        setStatus("Cleaning up transcript")
+        overlay.show("Cleaning up...")
+        log.info("transcript cleanup started, characters=\(text.count), timeout=\(settings.timeout)s")
+
+        let startedAt = Date()
+        TranscriptCleanupService.clean(
+            text: text,
+            vocabulary: AppSettings.vocabulary,
+            settings: settings,
+            apiKey: CleanupKeychain.apiKey()
+        ) { [weak self] result in
+            DispatchQueue.main.async {
+                self?.handleCleanup(result, rawText: text, cleanupID: cleanupID, startedAt: startedAt)
+            }
+        }
+    }
+
+    private func handleCleanup(_ result: Result<String, Error>, rawText: String, cleanupID: UUID, startedAt: Date) {
+        guard finalTranscriptionID == cleanupID else {
+            log.info("ignored stale transcript cleanup result")
+            return
+        }
+        finalTranscriptionID = nil
+        isTranscribing = false
+        setStatus(readyStatusText())
+        let elapsed = Self.formatDuration(Date().timeIntervalSince(startedAt))
+
+        switch result {
+        case .success(let cleaned):
+            log.info("transcript cleanup succeeded in \(elapsed), characters=\(rawText.count)->\(cleaned.count)")
+            deliverTranscript(cleaned, rawText: rawText)
+        case .failure(let error):
+            log.warning("transcript cleanup failed after \(elapsed); pasting raw transcript: \(error.localizedDescription)")
+            deliverTranscript(rawText, rawText: nil)
+            overlay.show("Cleanup failed - pasted raw text")
+            overlay.hide(after: 1.5)
+        }
+    }
+
+    private func deliverTranscript(_ text: String, rawText: String?) {
+        overlay.hide()
+        TranscriptHistoryStore.append(text: text, appVariant: AppVariant.displayName, rawText: rawText)
+        let sendReturnAfterPaste = shouldSendReturnAfterPaste
+        shouldSendReturnAfterPaste = false
+        pasteIntoPreviousApp(text, sendReturnAfterPaste: sendReturnAfterPaste)
     }
 
     private func pasteIntoPreviousApp(_ text: String, sendReturnAfterPaste: Bool) {

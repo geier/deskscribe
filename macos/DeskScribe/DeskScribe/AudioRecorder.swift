@@ -7,15 +7,32 @@ final class AudioRecorder {
     private var engine: AVAudioEngine?
     private var inputSampleRate = 44_100.0
     private var samples: [Float] = []
+    private var archiveWriter: StreamingWAVWriter?
 
-    func start() throws {
+    /// Starts recording. When `archiveURL` is given, audio is also streamed to that WAV file
+    /// while recording, so it survives Escape, a crash, or quitting.
+    func start(archiveURL: URL? = nil) throws {
         let engine = AVAudioEngine()
         let inputNode = engine.inputNode
         let format = inputNode.outputFormat(forBus: 0)
         inputSampleRate = format.sampleRate
 
+        let writer: StreamingWAVWriter?
+        if let archiveURL {
+            do {
+                writer = try StreamingWAVWriter(url: archiveURL, sampleRate: Int(format.sampleRate))
+            } catch {
+                DebugLog.shared.error("failed to open recording archive file: \(error.localizedDescription)")
+                writer = nil
+            }
+        } else {
+            writer = nil
+        }
+
         queue.sync {
             samples.removeAll(keepingCapacity: true)
+            archiveWriter?.finish()
+            archiveWriter = writer
         }
 
         inputNode.installTap(onBus: 0, bufferSize: 4096, format: format) { [weak self] buffer, _ in
@@ -23,7 +40,16 @@ final class AudioRecorder {
         }
 
         engine.prepare()
-        try engine.start()
+        do {
+            try engine.start()
+        } catch {
+            inputNode.removeTap(onBus: 0)
+            queue.sync {
+                archiveWriter?.finish()
+                archiveWriter = nil
+            }
+            throw error
+        }
         self.engine = engine
     }
 
@@ -46,7 +72,11 @@ final class AudioRecorder {
         engine = nil
 
         let state = queue.sync { () -> ([Float], Double) in
-            defer { samples.removeAll(keepingCapacity: false) }
+            defer {
+                samples.removeAll(keepingCapacity: false)
+                archiveWriter?.finish()
+                archiveWriter = nil
+            }
             return (samples, inputSampleRate)
         }
 
@@ -61,6 +91,8 @@ final class AudioRecorder {
 
         queue.sync {
             samples.removeAll(keepingCapacity: false)
+            archiveWriter?.finish()
+            archiveWriter = nil
         }
     }
 
@@ -80,6 +112,7 @@ final class AudioRecorder {
 
         queue.async { [mono] in
             self.samples.append(contentsOf: mono)
+            self.archiveWriter?.append(mono)
         }
     }
 
@@ -127,13 +160,17 @@ final class AudioRecorder {
     }
 
     private func resample(samples: [Float], sourceSampleRate: Double) -> [Float] {
-        guard sourceSampleRate > 0, sourceSampleRate != sampleRate else { return samples }
+        Self.resample(samples: samples, sourceSampleRate: sourceSampleRate, targetSampleRate: sampleRate)
+    }
+
+    static func resample(samples: [Float], sourceSampleRate: Double, targetSampleRate: Double) -> [Float] {
+        guard sourceSampleRate > 0, sourceSampleRate != targetSampleRate else { return samples }
 
         let duration = Double(samples.count) / sourceSampleRate
-        let outputCount = Int(duration * sampleRate)
-        guard outputCount > 0 else { return [] }
+        let outputCount = Int(duration * targetSampleRate)
+        guard outputCount > 0, !samples.isEmpty else { return [] }
 
-        let ratio = sourceSampleRate / sampleRate
+        let ratio = sourceSampleRate / targetSampleRate
         return (0..<outputCount).map { index in
             let sourcePosition = Double(index) * ratio
             let lower = Int(sourcePosition)

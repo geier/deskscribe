@@ -9,6 +9,12 @@
 - Plan Developer ID signing and notarization for public macOS distribution.
 - Plan Sparkle or another update mechanism after the first Homebrew-based release path is stable.
 
+## Recording Recovery And Transcript Cleanup
+
+- Add a retention setting for archived recordings (currently fixed at 10 recordings / 24 hours).
+- Add a local LLM preset for transcript cleanup (Ollama / LM Studio base URL) and document recommended models.
+- Consider showing the raw vs. cleaned transcript in History & Stats.
+
 ## Native ONNX Runtime
 
 - Add more real shared WAV fixtures for native-vs-`onnx-asr` comparison. (One fixture exists and passes; the comparison harness is `scripts/compare_native_onnx.py`.)
