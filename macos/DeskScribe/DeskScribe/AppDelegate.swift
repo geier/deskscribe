@@ -11,6 +11,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let statusMenuItem = NSMenuItem(title: "Status: Launching", action: nil, keyEquivalent: "")
     private let retryModelDownloadMenuItem = NSMenuItem(title: "Retry Model Download", action: #selector(retryModelDownload), keyEquivalent: "")
+    private let modelMenuItem = NSMenuItem(title: "Model", action: nil, keyEquivalent: "")
     private let log = DebugLog.shared
     private let overlay = TranscriptOverlay()
     private let audioRecorder = AudioRecorder()
@@ -145,6 +146,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         statusMenuItem.isEnabled = false
         menu.addItem(statusMenuItem)
         menu.addItem(.separator())
+        modelMenuItem.submenu = NSMenu(title: "Model")
+        rebuildModelMenu()
+        menu.addItem(modelMenuItem)
+        menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "About \(AppVariant.displayName)", action: #selector(showAbout), keyEquivalent: ""))
         menu.addItem(NSMenuItem(title: "Preferences...", action: #selector(openPreferences), keyEquivalent: ","))
         menu.addItem(NSMenuItem(title: "Check Permissions", action: #selector(checkPermissions), keyEquivalent: ""))
@@ -200,7 +205,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    private func rebuildModelMenu() {
+        guard let submenu = modelMenuItem.submenu else { return }
+        submenu.removeAllItems()
+        let current = AppSettings.model
+        let currentPreset = NativeONNXModelPresets.preset(for: current)
+
+        for preset in NativeONNXModelPresets.all {
+            let installedPackage = NativeONNXModelPackage(preset: preset, directory: NativeONNXModelPackage.defaultInstalledDirectory(for: preset))
+            let isInstalled = (try? installedPackage.validate()) != nil
+            let title = isInstalled || preset == currentPreset ? preset.title : "\(preset.title) (download)"
+            let item = NSMenuItem(title: title, action: #selector(selectModel(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = preset.id
+            item.state = preset == currentPreset ? .on : .off
+            item.toolTip = "\(preset.bestFor) - \(preset.languages)"
+            submenu.addItem(item)
+        }
+        modelMenuItem.title = "Model: \(currentPreset.title)"
+    }
+
+    @objc private func selectModel(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String,
+              let preset = NativeONNXModelPresets.all.first(where: { $0.id == id }) else { return }
+        guard preset.settings != AppSettings.model else { return }
+        guard !isRecording && !isTranscribing else {
+            overlay.show("Busy - switch the model after the current dictation")
+            overlay.hide(after: 1.5)
+            return
+        }
+
+        log.info("model switched from menu to \(preset.id)")
+        AppSettings.model = preset.settings
+        hasShownModelDownloadStartMessage = false
+        worker?.updateModel(preset.settings)
+        rebuildModelMenu()
+        overlay.show("Switching to \(preset.title)...")
+        overlay.hide(after: 1.5)
+        handleWorkerState(worker?.isReady == true ? .ready : .loading)
+    }
+
     private func handleWorkerState(_ state: WorkerState) {
+        rebuildModelMenu()
         guard !isRecording && !isTranscribing else { return }
 
         switch state {
