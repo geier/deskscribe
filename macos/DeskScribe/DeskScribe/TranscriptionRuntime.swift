@@ -78,7 +78,7 @@ struct NativeONNXModelPackage {
         return NativeONNXModelPackage(preset: preset, directory: defaultInstalledDirectory(for: preset))
     }
 
-    private static let requiredFiles = [
+    private static let nemoRequiredFiles = [
         "encoder-model.onnx",
         "decoder_joint-model.onnx",
         "vocab.txt",
@@ -87,8 +87,15 @@ struct NativeONNXModelPackage {
         "MODEL_LICENSE.md"
     ]
 
+    private var requiredFiles: [String] {
+        switch preset.modelType {
+        case .nemoConformerTDT: return Self.nemoRequiredFiles
+        case .cohereASRv2: return CohereTranscribeEngine.requiredFiles
+        }
+    }
+
     func validate() throws {
-        let missing = Self.requiredFiles.filter { name in
+        let missing = requiredFiles.filter { name in
             !FileManager.default.fileExists(atPath: directory.appendingPathComponent(name).path)
         }
         guard missing.isEmpty else {
@@ -188,7 +195,7 @@ private final class NativeONNXModelDownloader: NSObject, URLSessionDownloadDeleg
                 guard manifest.id == self.destinationPackage.preset.id, manifest.version == self.destinationPackage.preset.version else {
                     throw NativeONNXModelDownloadError.unexpectedManifest(manifest.id, manifest.version)
                 }
-                guard manifest.runtimeType == "onnxruntime", manifest.modelType == "nemo-conformer-tdt" else {
+                guard manifest.runtimeType == "onnxruntime", manifest.modelType == self.destinationPackage.preset.modelType.rawValue else {
                     throw NativeONNXModelDownloadError.unsupportedManifest(runtimeType: manifest.runtimeType, modelType: manifest.modelType)
                 }
                 guard manifest.archiveURL != nil else {
@@ -305,6 +312,10 @@ final class NativeONNXRuntime: TranscriptionRuntime {
     private var bridge: NativeONNXBridge?
     private var vocabulary: NativeONNXVocabulary?
     private var preprocessor: NativeONNXPreprocessor?
+    private var cohereEngine: CohereTranscribeEngine?
+    /// Overrides for the Cohere language and transcript mode settings (used by the smoke test).
+    var cohereLanguageOverride: String?
+    var cohereTranscriptModeOverride: CohereTranscriptMode?
     private let cancellationLock = NSLock()
     private var cancellationGeneration = 0
 
@@ -341,6 +352,17 @@ final class NativeONNXRuntime: TranscriptionRuntime {
 
     private func loadModelPackage() throws {
         try modelPackage.validate()
+        if modelPackage.preset.modelType == .cohereASRv2 {
+            bridge = nil
+            vocabulary = nil
+            preprocessor = nil
+            cohereEngine = try CohereTranscribeEngine(modelDirectory: modelPackage.directory)
+            isReady = true
+            DebugLog.shared.info("cohere model loaded preset=\(modelPackage.preset.id)")
+            onStateChange?(.ready)
+            return
+        }
+        cohereEngine = nil
         bridge = try NativeONNXBridge(modelDirectory: modelPackage.directory)
         vocabulary = try NativeONNXVocabulary(url: modelPackage.directory.appendingPathComponent("vocab.txt"))
         preprocessor = try NativeONNXPreprocessor(modelDirectory: modelPackage.directory)
@@ -402,6 +424,7 @@ final class NativeONNXRuntime: TranscriptionRuntime {
         bridge = nil
         vocabulary = nil
         preprocessor = nil
+        cohereEngine = nil
         isReady = false
     }
 
@@ -421,6 +444,12 @@ final class NativeONNXRuntime: TranscriptionRuntime {
     }
 
     func transcribe(audioURL: URL, vocabulary: VocabularySettings, priority: TranscriptionPriority, completion: @escaping (Result<String, Error>) -> Void) {
+        if let cohereEngine {
+            transcribeWithCohere(cohereEngine, vocabulary: vocabulary, priority: priority, completion: completion) {
+                try NativeONNXWAVAudio(url: audioURL).samples
+            }
+            return
+        }
         guard let bridge, let nativeVocabulary = self.vocabulary, let preprocessor else {
             completion(.failure(NativeONNXRuntimeError.notReady))
             return
@@ -460,6 +489,10 @@ final class NativeONNXRuntime: TranscriptionRuntime {
     }
 
     func transcribe(samples: [Float], vocabulary: VocabularySettings, priority: TranscriptionPriority, completion: @escaping (Result<String, Error>) -> Void) {
+        if let cohereEngine {
+            transcribeWithCohere(cohereEngine, vocabulary: vocabulary, priority: priority, completion: completion) { samples }
+            return
+        }
         guard let bridge, let nativeVocabulary = self.vocabulary, let preprocessor else {
             completion(.failure(NativeONNXRuntimeError.notReady))
             return
@@ -488,6 +521,40 @@ final class NativeONNXRuntime: TranscriptionRuntime {
                 completion(.success(text))
             } catch {
                 DebugLog.shared.error("native ONNX transcription failed: \(error.localizedDescription)")
+                completion(.failure(error))
+            }
+        }
+    }
+
+    private func transcribeWithCohere(
+        _ engine: CohereTranscribeEngine,
+        vocabulary: VocabularySettings,
+        priority: TranscriptionPriority,
+        completion: @escaping (Result<String, Error>) -> Void,
+        loadSamples: @escaping () throws -> [Float]
+    ) {
+        let requestGeneration = currentCancellationGeneration()
+        let language = cohereLanguageOverride ?? AppSettings.cohereLanguage
+        let mode = cohereTranscriptModeOverride ?? AppSettings.cohereTranscriptMode
+
+        transcriptionQueue.async {
+            do {
+                try self.checkCancellation(priority: priority, generation: requestGeneration)
+                let startedAt = Date()
+                let samples = try loadSamples()
+                let text = try engine.transcribe(
+                    samples: samples,
+                    language: language == CohereLanguages.autoCode ? nil : language,
+                    mode: mode
+                ) {
+                    try self.checkCancellation(priority: priority, generation: requestGeneration)
+                }
+                DebugLog.shared.info("cohere transcription samples=\(samples.count) language=\(language) mode=\(mode.rawValue) priority=\(priority) total=\(Self.formatDuration(Date().timeIntervalSince(startedAt)))")
+                completion(.success(NativeONNXHotwords.apply(text: text, vocabulary: vocabulary)))
+            } catch {
+                if case NativeONNXRuntimeError.transcriptionCancelled = error {} else {
+                    DebugLog.shared.error("cohere transcription failed: \(error.localizedDescription)")
+                }
                 completion(.failure(error))
             }
         }
@@ -617,8 +684,8 @@ final class NativeONNXPreprocessor {
     private let preemphasis: Float = 0.97
     private let logZeroGuard: Float = powf(2.0, -24.0)
 
-    init(modelDirectory: URL) throws {
-        let url = modelDirectory.appendingPathComponent("mel_fbanks_nemo128.bin")
+    init(modelDirectory: URL, filterbankFileName: String = "mel_fbanks_nemo128.bin") throws {
+        let url = modelDirectory.appendingPathComponent(filterbankFileName)
         let data = try Data(contentsOf: url)
         let expectedCount = 257 * featureCount
         guard data.count == expectedCount * MemoryLayout<Float>.size else {

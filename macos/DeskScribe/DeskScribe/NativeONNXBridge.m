@@ -377,3 +377,274 @@ static NSString *const NativeONNXBridgeErrorDomain = @"local.DeskScribe.NativeON
 }
 
 @end
+
+#pragma mark - General sessions
+
+@implementation NativeONNXTensor
+
+- (instancetype)initWithData:(NSData *)data shape:(NSArray<NSNumber *> *)shape type:(NativeONNXTensorType)type {
+    self = [super init];
+    if (self) {
+        _data = data;
+        _shape = [shape copy];
+        _type = type;
+    }
+    return self;
+}
+
++ (instancetype)floatTensorWithData:(NSData *)data shape:(NSArray<NSNumber *> *)shape {
+    return [[self alloc] initWithData:data shape:shape type:NativeONNXTensorTypeFloat];
+}
+
++ (instancetype)int64TensorWithData:(NSData *)data shape:(NSArray<NSNumber *> *)shape {
+    return [[self alloc] initWithData:data shape:shape type:NativeONNXTensorTypeInt64];
+}
+
+@end
+
+static const OrtApi *NativeONNXSharedAPI(void) {
+    static const OrtApi *api = NULL;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        api = OrtGetApiBase()->GetApi(ORT_API_VERSION);
+    });
+    return api;
+}
+
+static OrtEnv *NativeONNXSharedEnv(void) {
+    static OrtEnv *env = NULL;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        const OrtApi *api = NativeONNXSharedAPI();
+        if (api) {
+            OrtStatus *status = api->CreateEnv(ORT_LOGGING_LEVEL_WARNING, "DeskScribeSession", &env);
+            if (status) {
+                NSLog(@"DeskScribe failed to create shared ONNX Runtime env: %s", api->GetErrorMessage(status));
+                api->ReleaseStatus(status);
+                env = NULL;
+            }
+        }
+    });
+    return env;
+}
+
+@interface NativeONNXSession ()
+@property(nonatomic) const OrtApi *api;
+@property(nonatomic) OrtSession *session;
+@property(nonatomic, readwrite) NSArray<NSString *> *inputNames;
+@property(nonatomic, readwrite) NSArray<NSString *> *outputNames;
+@end
+
+@implementation NativeONNXSession
+
+- (nullable instancetype)initWithModelURL:(NSURL *)modelURL error:(NSError **)error {
+    self = [super init];
+    if (!self) {
+        return nil;
+    }
+    _api = NativeONNXSharedAPI();
+    OrtEnv *env = NativeONNXSharedEnv();
+    if (!_api || !env) {
+        [self setError:error message:@"Failed to initialize ONNX Runtime" code:-1];
+        return nil;
+    }
+
+    OrtSessionOptions *options = NULL;
+    if (![self checkStatus:_api->CreateSessionOptions(&options) error:error]) {
+        return nil;
+    }
+    int intraOpThreads = (int)MAX(1, MIN(4, NSProcessInfo.processInfo.activeProcessorCount - 1));
+    BOOL ok = [self checkStatus:_api->SetIntraOpNumThreads(options, intraOpThreads) error:error] &&
+        [self checkStatus:_api->SetInterOpNumThreads(options, 1) error:error] &&
+        [self checkStatus:_api->SetSessionExecutionMode(options, ORT_SEQUENTIAL) error:error] &&
+        [self checkStatus:_api->SetSessionGraphOptimizationLevel(options, ORT_ENABLE_ALL) error:error];
+    if (ok) {
+        const char *path = modelURL.fileSystemRepresentation;
+        if (!path) {
+            [self setError:error message:[NSString stringWithFormat:@"Invalid model path: %@", modelURL.path] code:-2];
+            ok = NO;
+        } else {
+            ok = [self checkStatus:_api->CreateSession(env, path, options, &_session) error:error];
+        }
+    }
+    _api->ReleaseSessionOptions(options);
+    if (!ok) {
+        return nil;
+    }
+
+    _inputNames = [self namesForInputs:YES error:error];
+    _outputNames = _inputNames ? [self namesForInputs:NO error:error] : nil;
+    if (!_inputNames || !_outputNames) {
+        return nil;
+    }
+    return self;
+}
+
+- (void)dealloc {
+    if (_session) {
+        _api->ReleaseSession(_session);
+    }
+}
+
+- (nullable NSDictionary<NSString *, NativeONNXTensor *> *)runWithInputs:(NSDictionary<NSString *, NativeONNXTensor *> *)inputs
+                                                             outputNames:(NSArray<NSString *> *)outputNames
+                                                                   error:(NSError **)error {
+    // ONNX Runtime rejects a NULL data pointer, which an empty NSData may have; zero-sized
+    // tensors (an empty self-attention cache) point at this instead.
+    static int64_t emptyBuffer[1] = {0};
+
+    OrtMemoryInfo *memoryInfo = NULL;
+    if (![self checkStatus:_api->CreateCpuMemoryInfo(OrtArenaAllocator, OrtMemTypeDefault, &memoryInfo) error:error]) {
+        return nil;
+    }
+
+    NSArray<NSString *> *inputNames = inputs.allKeys;
+    NSUInteger inputCount = inputNames.count;
+    NSUInteger outputCount = outputNames.count;
+    OrtValue *inputValues[inputCount];
+    OrtValue *outputValues[outputCount];
+    const char *inputNamePointers[inputCount];
+    const char *outputNamePointers[outputCount];
+    memset(inputValues, 0, sizeof(OrtValue *) * inputCount);
+    memset(outputValues, 0, sizeof(OrtValue *) * outputCount);
+
+    BOOL ok = YES;
+    for (NSUInteger index = 0; index < inputCount && ok; index++) {
+        NSString *name = inputNames[index];
+        NativeONNXTensor *tensor = inputs[name];
+        inputNamePointers[index] = name.UTF8String;
+
+        NSUInteger rank = tensor.shape.count;
+        int64_t dims[rank];
+        int64_t elementCount = 1;
+        for (NSUInteger dim = 0; dim < rank; dim++) {
+            dims[dim] = tensor.shape[dim].longLongValue;
+            elementCount *= dims[dim];
+        }
+        size_t elementSize = tensor.type == NativeONNXTensorTypeInt64 ? sizeof(int64_t) : sizeof(float);
+        if ((NSUInteger)elementCount * elementSize != tensor.data.length) {
+            [self setError:error message:[NSString stringWithFormat:@"Tensor %@ data size does not match its shape", name] code:-6];
+            ok = NO;
+            break;
+        }
+        ONNXTensorElementDataType type = tensor.type == NativeONNXTensorTypeInt64 ? ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64 : ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT;
+        void *bytes = tensor.data.length > 0 ? (void *)tensor.data.bytes : (void *)emptyBuffer;
+        ok = [self checkStatus:_api->CreateTensorWithDataAsOrtValue(memoryInfo, bytes, tensor.data.length, dims, rank, type, &inputValues[index]) error:error];
+    }
+    _api->ReleaseMemoryInfo(memoryInfo);
+
+    for (NSUInteger index = 0; index < outputCount; index++) {
+        outputNamePointers[index] = outputNames[index].UTF8String;
+    }
+
+    if (ok) {
+        ok = [self checkStatus:_api->Run(_session, NULL, inputNamePointers, (const OrtValue *const *)inputValues, inputCount, outputNamePointers, outputCount, outputValues) error:error];
+    }
+    for (NSUInteger index = 0; index < inputCount; index++) {
+        if (inputValues[index]) { _api->ReleaseValue(inputValues[index]); }
+    }
+
+    NSMutableDictionary<NSString *, NativeONNXTensor *> *results = ok ? [NSMutableDictionary dictionaryWithCapacity:outputCount] : nil;
+    for (NSUInteger index = 0; index < outputCount && ok; index++) {
+        NativeONNXTensor *tensor = [self tensorFromValue:outputValues[index] error:error];
+        if (!tensor) {
+            ok = NO;
+            break;
+        }
+        results[outputNames[index]] = tensor;
+    }
+    for (NSUInteger index = 0; index < outputCount; index++) {
+        if (outputValues[index]) { _api->ReleaseValue(outputValues[index]); }
+    }
+    return ok ? results : nil;
+}
+
+- (nullable NativeONNXTensor *)tensorFromValue:(OrtValue *)value error:(NSError **)error {
+    OrtTensorTypeAndShapeInfo *info = NULL;
+    if (![self checkStatus:_api->GetTensorTypeAndShape(value, &info) error:error]) {
+        return nil;
+    }
+    size_t rank = 0;
+    ONNXTensorElementDataType elementType = ONNX_TENSOR_ELEMENT_DATA_TYPE_UNDEFINED;
+    BOOL ok = [self checkStatus:_api->GetDimensionsCount(info, &rank) error:error] &&
+        [self checkStatus:_api->GetTensorElementType(info, &elementType) error:error];
+    int64_t dims[MAX(rank, (size_t)1)];
+    ok = ok && [self checkStatus:_api->GetDimensions(info, dims, rank) error:error];
+    _api->ReleaseTensorTypeAndShapeInfo(info);
+    if (!ok) {
+        return nil;
+    }
+
+    NativeONNXTensorType type;
+    size_t elementSize;
+    if (elementType == ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT) {
+        type = NativeONNXTensorTypeFloat;
+        elementSize = sizeof(float);
+    } else if (elementType == ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64) {
+        type = NativeONNXTensorTypeInt64;
+        elementSize = sizeof(int64_t);
+    } else {
+        [self setError:error message:[NSString stringWithFormat:@"Unsupported ONNX output element type %d", (int)elementType] code:-7];
+        return nil;
+    }
+
+    NSMutableArray<NSNumber *> *shape = [NSMutableArray arrayWithCapacity:rank];
+    int64_t elementCount = 1;
+    for (size_t index = 0; index < rank; index++) {
+        [shape addObject:@(dims[index])];
+        elementCount *= dims[index];
+    }
+    NSData *data;
+    if (elementCount == 0) {
+        data = [NSData data];
+    } else {
+        void *raw = NULL;
+        if (![self checkStatus:_api->GetTensorMutableData(value, &raw) error:error]) {
+            return nil;
+        }
+        data = [NSData dataWithBytes:raw length:(NSUInteger)elementCount * elementSize];
+    }
+    return [[NativeONNXTensor alloc] initWithData:data shape:shape type:type];
+}
+
+- (nullable NSArray<NSString *> *)namesForInputs:(BOOL)inputs error:(NSError **)error {
+    size_t count = 0;
+    OrtStatus *status = inputs ? _api->SessionGetInputCount(_session, &count) : _api->SessionGetOutputCount(_session, &count);
+    if (![self checkStatus:status error:error]) {
+        return nil;
+    }
+    OrtAllocator *allocator = NULL;
+    if (![self checkStatus:_api->GetAllocatorWithDefaultOptions(&allocator) error:error]) {
+        return nil;
+    }
+    NSMutableArray<NSString *> *names = [NSMutableArray arrayWithCapacity:count];
+    for (size_t index = 0; index < count; index++) {
+        char *rawName = NULL;
+        status = inputs ? _api->SessionGetInputName(_session, index, allocator, &rawName) : _api->SessionGetOutputName(_session, index, allocator, &rawName);
+        if (![self checkStatus:status error:error]) {
+            return nil;
+        }
+        [names addObject:[NSString stringWithUTF8String:rawName ?: ""]];
+        allocator->Free(allocator, rawName);
+    }
+    return names;
+}
+
+- (BOOL)checkStatus:(OrtStatus *)status error:(NSError **)error {
+    if (!status) {
+        return YES;
+    }
+    NSString *message = [NSString stringWithUTF8String:_api->GetErrorMessage(status) ?: "ONNX Runtime error"];
+    OrtErrorCode code = _api->GetErrorCode(status);
+    _api->ReleaseStatus(status);
+    [self setError:error message:message code:code];
+    return NO;
+}
+
+- (void)setError:(NSError **)error message:(NSString *)message code:(NSInteger)code {
+    if (error) {
+        *error = [NSError errorWithDomain:NativeONNXBridgeErrorDomain code:code userInfo:@{NSLocalizedDescriptionKey: message}];
+    }
+}
+
+@end

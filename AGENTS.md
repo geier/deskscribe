@@ -19,7 +19,7 @@ Make DeskScribe's first public user installation story work well, with Homebrew 
 - The app currently installs as `/Applications/DeskScribe.app`.
 - User-facing install direction has changed: Homebrew Cask should be the main installation path for now. DMG should be treated as a later secondary distribution option.
 - Model weights must not be bundled in the app or Homebrew package. The app downloads model packages on demand from Hugging Face.
-- Current app runtime supports `runtime_type=onnxruntime` and `model_type=nemo-conformer-tdt`.
+- Current app runtime supports `runtime_type=onnxruntime` with `model_type=nemo-conformer-tdt` (Parakeet) and `model_type=cohere-asr-v2` (Cohere Transcribe 2, autoregressive, see `docs/SPEECH_RUNTIME.md`).
 - ONNX Runtime is bundled into app builds by `scripts/embed_onnxruntime.sh`.
 - Release builds are arm64-only with the current Homebrew ONNX Runtime setup.
 - There is an unrelated untracked file, `docs/PROCUBE_GATEWAY_REQUIREMENTS.md`. Do not modify, delete, or commit it unless explicitly asked.
@@ -91,6 +91,15 @@ git log --oneline -3
   - version: `v1`
   - languages: `English`
   - best for: `English-only dictation`
+- Cohere Nano: `Cohere Transcribe 2 Nano ONNX`
+  - repo/id: `cohere-transcribe-2.0-nano-onnx`
+  - version: `v1`
+  - languages: `14 languages, including German and English`
+  - best for: `Accurate multilingual dictation`
+- Cohere 2B: `Cohere Transcribe 2 ONNX`
+  - repo/id: `cohere-transcribe-2.0-onnx`
+  - version: `v1`
+  - best for: `Highest accuracy on fast Macs`
 
 ## Editing Guidance
 

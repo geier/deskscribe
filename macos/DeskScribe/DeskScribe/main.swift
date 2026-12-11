@@ -10,6 +10,9 @@ private struct NativeONNXSmokeTestResult: Encodable {
 private func runNativeONNXSmokeTest(arguments: [String]) -> Int32 {
     var audioPaths: [String] = []
     var repoRoot: URL?
+    var model = AppSettings.defaultModel
+    var language: String?
+    var transcriptMode: CohereTranscriptMode?
     var index = 0
 
     while index < arguments.count {
@@ -28,6 +31,28 @@ private func runNativeONNXSmokeTest(arguments: [String]) -> Int32 {
                 return 2
             }
             repoRoot = URL(fileURLWithPath: arguments[index]).standardizedFileURL
+        case "--model":
+            index += 1
+            guard index < arguments.count,
+                  let preset = NativeONNXModelPresets.all.first(where: { $0.id == arguments[index] }) else {
+                fputs("Unknown or missing model id after --model; known: \(NativeONNXModelPresets.all.map(\.id).joined(separator: ", "))\n", stderr)
+                return 2
+            }
+            model = preset.settings
+        case "--language":
+            index += 1
+            guard index < arguments.count else {
+                fputs("Missing language after --language\n", stderr)
+                return 2
+            }
+            language = arguments[index]
+        case "--transcript-mode":
+            index += 1
+            guard index < arguments.count, let mode = CohereTranscriptMode(rawValue: arguments[index]) else {
+                fputs("Missing or invalid value after --transcript-mode (clean or verbatim)\n", stderr)
+                return 2
+            }
+            transcriptMode = mode
         default:
             fputs("Unknown smoke-test argument: \(arguments[index])\n", stderr)
             return 2
@@ -40,7 +65,9 @@ private func runNativeONNXSmokeTest(arguments: [String]) -> Int32 {
         return 2
     }
 
-    let runtime = NativeONNXRuntime(repoRoot: repoRoot, model: AppSettings.defaultModel)
+    let runtime = NativeONNXRuntime(repoRoot: repoRoot, model: model)
+    runtime.cohereLanguageOverride = language
+    runtime.cohereTranscriptModeOverride = transcriptMode
     let readySemaphore = DispatchSemaphore(value: 0)
     var startupError: String?
 

@@ -17,4 +17,35 @@ NS_ASSUME_NONNULL_BEGIN
 
 @end
 
+typedef NS_ENUM(NSInteger, NativeONNXTensorType) {
+    NativeONNXTensorTypeFloat = 1,
+    NativeONNXTensorTypeInt64 = 2,
+};
+
+/// A dense CPU tensor passed to or returned from a `NativeONNXSession`.
+@interface NativeONNXTensor : NSObject
+
+@property(nonatomic, readonly) NSData *data;
+@property(nonatomic, readonly) NSArray<NSNumber *> *shape;
+@property(nonatomic, readonly) NativeONNXTensorType type;
+
+- (instancetype)initWithData:(NSData *)data shape:(NSArray<NSNumber *> *)shape type:(NativeONNXTensorType)type;
++ (instancetype)floatTensorWithData:(NSData *)data shape:(NSArray<NSNumber *> *)shape;
++ (instancetype)int64TensorWithData:(NSData *)data shape:(NSArray<NSNumber *> *)shape;
+
+@end
+
+/// A general ONNX Runtime session that runs a graph by input and output names.
+@interface NativeONNXSession : NSObject
+
+@property(nonatomic, readonly) NSArray<NSString *> *inputNames;
+@property(nonatomic, readonly) NSArray<NSString *> *outputNames;
+
+- (nullable instancetype)initWithModelURL:(NSURL *)modelURL error:(NSError **)error;
+- (nullable NSDictionary<NSString *, NativeONNXTensor *> *)runWithInputs:(NSDictionary<NSString *, NativeONNXTensor *> *)inputs
+                                                             outputNames:(NSArray<NSString *> *)outputNames
+                                                                   error:(NSError **)error;
+
+@end
+
 NS_ASSUME_NONNULL_END
