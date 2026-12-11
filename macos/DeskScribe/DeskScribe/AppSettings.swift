@@ -74,7 +74,7 @@ enum NativeONNXModelPresets {
         manifestURL: URL(string: "https://huggingface.co/geier/deskscribe-cohere-transcribe-2.0-nano-onnx/resolve/main/cohere-transcribe-2.0-nano-onnx-v1.manifest.json")!,
         languages: "14 languages, including German and English",
         bestFor: "Accurate multilingual dictation",
-        notes: "More accurate than Parakeet v3 for German and English, with built-in filler word removal. About 700 MB download."
+        notes: "More accurate than Parakeet v3 for German and English, with built-in filler word removal. About 570 MB download."
     )
 
     static let cohereTranscribe2 = NativeONNXModelPreset(
@@ -85,7 +85,7 @@ enum NativeONNXModelPresets {
         manifestURL: URL(string: "https://huggingface.co/geier/deskscribe-cohere-transcribe-2.0-onnx/resolve/main/cohere-transcribe-2.0-onnx-v1.manifest.json")!,
         languages: "14 languages, including German and English",
         bestFor: "Highest accuracy on fast Macs",
-        notes: "The large Cohere model: most accurate, but slower and a much larger download (several GB)."
+        notes: "The large Cohere model: most accurate, but slower and a 2.5 GB download."
     )
 
     static let all = [nvidiaTDTv3, primeline, nvidiaTDTv2, cohereTranscribe2Nano, cohereTranscribe2]

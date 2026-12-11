@@ -20,7 +20,7 @@ This repository hosts an unofficial ONNX export of [`CohereLabs/cohere-transcrib
 - `cohere-transcribe-2.0-nano-onnx-v1.manifest.json`: package metadata used by the app downloader.
 - `cohere-transcribe-2.0-nano-onnx-v1.zip.sha256`: archive checksum.
 
-Linear layer weights are quantized to int8 (block-wise, weight-only, `MatMulNBits`), which needs ONNX Runtime 1.21 or newer. On the reference clips shipped with the original model (14 languages, verbatim and clean), the quantized package reproduces the original transcripts for 54 of 56 cases; the remaining two differ by one word or punctuation mark.
+Linear layer and pointwise convolution weights are quantized to int8 (block-wise, weight-only, `MatMulNBits`), which needs ONNX Runtime 1.21 or newer. On the reference clips shipped with the original model (14 languages, verbatim and clean), the quantized package reproduces the original transcripts for 55 of 56 cases; the remaining one differs by one word or punctuation mark.
 
 ## Attribution
 
