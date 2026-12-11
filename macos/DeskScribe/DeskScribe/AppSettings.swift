@@ -12,8 +12,14 @@ struct ModelSettings: Equatable {
     var file: String
 }
 
+enum NativeONNXModelType: String {
+    case nemoConformerTDT = "nemo-conformer-tdt"
+    case cohereASRv2 = "cohere-asr-v2"
+}
+
 struct NativeONNXModelPreset: Equatable {
     let id: String
+    let modelType: NativeONNXModelType
     let title: String
     let version: String
     let manifestURL: URL
@@ -29,6 +35,7 @@ struct NativeONNXModelPreset: Equatable {
 enum NativeONNXModelPresets {
     static let primeline = NativeONNXModelPreset(
         id: "parakeet-primeline-onnx",
+        modelType: .nemoConformerTDT,
         title: "DeskScribe PrimeLine ONNX",
         version: "v1",
         manifestURL: URL(string: "https://huggingface.co/geier/deskscribe-parakeet-primeline-onnx/resolve/main/parakeet-primeline-onnx-v1.manifest.json")!,
@@ -39,6 +46,7 @@ enum NativeONNXModelPresets {
 
     static let nvidiaTDTv3 = NativeONNXModelPreset(
         id: "nvidia-parakeet-tdt-0.6b-v3-onnx",
+        modelType: .nemoConformerTDT,
         title: "NVIDIA Parakeet TDT 0.6B v3 Multilingual ONNX",
         version: "v1",
         manifestURL: URL(string: "https://huggingface.co/geier/deskscribe-nvidia-parakeet-tdt-0.6b-v3-onnx/resolve/main/nvidia-parakeet-tdt-0.6b-v3-onnx-v1.manifest.json")!,
@@ -49,6 +57,7 @@ enum NativeONNXModelPresets {
 
     static let nvidiaTDTv2 = NativeONNXModelPreset(
         id: "nvidia-parakeet-tdt-0.6b-v2-onnx",
+        modelType: .nemoConformerTDT,
         title: "NVIDIA Parakeet TDT 0.6B v2 English ONNX",
         version: "v1",
         manifestURL: URL(string: "https://huggingface.co/geier/deskscribe-nvidia-parakeet-tdt-0.6b-v2-onnx/resolve/main/nvidia-parakeet-tdt-0.6b-v2-onnx-v1.manifest.json")!,
@@ -57,7 +66,29 @@ enum NativeONNXModelPresets {
         notes: "English-only Parakeet model for users who dictate only in English."
     )
 
-    static let all = [nvidiaTDTv3, primeline, nvidiaTDTv2]
+    static let cohereTranscribe2Nano = NativeONNXModelPreset(
+        id: "cohere-transcribe-2.0-nano-onnx",
+        modelType: .cohereASRv2,
+        title: "Cohere Transcribe 2 Nano ONNX",
+        version: "v1",
+        manifestURL: URL(string: "https://huggingface.co/geier/deskscribe-cohere-transcribe-2.0-nano-onnx/resolve/main/cohere-transcribe-2.0-nano-onnx-v1.manifest.json")!,
+        languages: "14 languages, including German and English",
+        bestFor: "Accurate multilingual dictation",
+        notes: "More accurate than Parakeet v3 for German and English, with built-in filler word removal. About 700 MB download."
+    )
+
+    static let cohereTranscribe2 = NativeONNXModelPreset(
+        id: "cohere-transcribe-2.0-onnx",
+        modelType: .cohereASRv2,
+        title: "Cohere Transcribe 2 ONNX",
+        version: "v1",
+        manifestURL: URL(string: "https://huggingface.co/geier/deskscribe-cohere-transcribe-2.0-onnx/resolve/main/cohere-transcribe-2.0-onnx-v1.manifest.json")!,
+        languages: "14 languages, including German and English",
+        bestFor: "Highest accuracy on fast Macs",
+        notes: "The large Cohere model: most accurate, but slower and a much larger download (several GB)."
+    )
+
+    static let all = [nvidiaTDTv3, primeline, nvidiaTDTv2, cohereTranscribe2Nano, cohereTranscribe2]
     static let defaultPreset = nvidiaTDTv3
 
     static func preset(for model: ModelSettings) -> NativeONNXModelPreset {
@@ -99,6 +130,9 @@ enum AppSettings {
     private static let modelFileKey = "model.file"
     private static let vocabularyWordsKey = "vocabulary.words"
     private static let restorePasteboardAfterPasteKey = "pasteboard.restoreAfterPaste"
+    private static let cohereLanguageKey = "cohere.language"
+    private static let cohereTranscriptModeKey = "cohere.transcriptMode"
+    static let defaultCohereTranscriptMode = CohereTranscriptMode.clean
 
     static var hotKey: HotKeySettings {
         get {
@@ -161,6 +195,19 @@ enum AppSettings {
         set {
             UserDefaults.standard.set(newValue, forKey: restorePasteboardAfterPasteKey)
         }
+    }
+
+    /// A `CohereLanguages` code, or `CohereLanguages.autoCode` to let the model detect the language.
+    static var cohereLanguage: String {
+        get { UserDefaults.standard.string(forKey: cohereLanguageKey) ?? CohereLanguages.autoCode }
+        set { UserDefaults.standard.set(newValue, forKey: cohereLanguageKey) }
+    }
+
+    static var cohereTranscriptMode: CohereTranscriptMode {
+        get {
+            UserDefaults.standard.string(forKey: cohereTranscriptModeKey).flatMap(CohereTranscriptMode.init(rawValue:)) ?? defaultCohereTranscriptMode
+        }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: cohereTranscriptModeKey) }
     }
 
     static func displayName(for hotKey: HotKeySettings) -> String {

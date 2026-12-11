@@ -52,6 +52,11 @@ DeskScribe currently supports native-compatible NeMo Conformer TDT [ONNX](https:
 - DeskScribe PrimeLine ONNX: `geier/deskscribe-parakeet-primeline-onnx`
 - NVIDIA Parakeet TDT 0.6B v2 English ONNX: `geier/deskscribe-nvidia-parakeet-tdt-0.6b-v2-onnx`
 
+- Cohere Transcribe 2 Nano ONNX: `geier/deskscribe-cohere-transcribe-2.0-nano-onnx`
+- Cohere Transcribe 2 ONNX: `geier/deskscribe-cohere-transcribe-2.0-onnx`
+
+The Cohere models support 14 languages, including German and English, are more accurate than Parakeet v3, and can remove filler words themselves (clean mode). Their language can be set in Preferences.
+
 Each model package is distributed as a ZIP plus manifest and SHA256 checksum. The app verifies the archive before installing it.
 
 ## Privacy

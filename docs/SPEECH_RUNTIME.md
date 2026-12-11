@@ -135,6 +135,48 @@ https://huggingface.co/geier/deskscribe-nvidia-parakeet-tdt-0.6b-v3-onnx/resolve
 https://huggingface.co/geier/deskscribe-nvidia-parakeet-tdt-0.6b-v2-onnx/resolve/main/nvidia-parakeet-tdt-0.6b-v2-onnx-v1.manifest.json
 ```
 
+## Cohere Transcribe 2 Packages
+
+DeskScribe also runs [Cohere Transcribe 2](https://huggingface.co/CohereLabs/cohere-transcribe-2.0) (`model_type=cohere-asr-v2`, Apache 2.0) in two sizes: `CohereLabs/cohere-transcribe-2.0-nano` (450M) and `CohereLabs/cohere-transcribe-2.0` (2B). Unlike Parakeet, it decodes autoregressively, so it uses its own engine (`CohereTranscribe.swift`) on top of the general `NativeONNXSession` bridge, while sharing download, preprocessing, and cancellation with the Parakeet path.
+
+The export writes two graphs:
+
+- `encoder-model.onnx`: features `[1, 128, frames]` → `cross_keys`/`cross_values` `[layers, 1, heads, encoder_frames, 128]`. It contains the encoder, the projection to the decoder width, and every decoder layer's cross-attention key/value projection.
+- `decoder-model.onnx`: one greedy step. Inputs are `input_ids`, `position_ids`, the self-attention cache `past_keys`/`past_values` `[layers, 1, kv_heads, past_tokens, 128]` (empty at the start), and the cross K/V. Outputs are the last token's `logits` and the extended cache.
+
+The decoder prompt is `▁ <|startofcontext|> <|startoftranscript|> <|pnc|> <|clean or verbatim|> <|language or unklang|>`; `config.json` stores all token ids. Audio longer than 35 s is split at the quietest point of the last 5 s before each boundary, like the Hugging Face feature extractor. Features are trimmed to the valid frame count because the encoder runs without an attention mask.
+
+Weights are quantized to int8 weight-only (block-wise `MatMulNBits`, block 32, int8 compute). Dynamic int8 quantization degraded the encoder noticeably (11 of 28 reference clips exact); the weight-only variant reproduces the float transcripts on all reference clips at almost the same speed. This needs ONNX Runtime 1.21 or newer.
+
+Export, validate, and package (the Python environment needs `transformers>=5.27`, `torch`, `onnx`, `onnxruntime`):
+
+```bash
+python scripts/export_cohere_onnx.py \
+  --model-repo CohereLabs/cohere-transcribe-2.0-nano \
+  --output-dir models/cohere-transcribe-2.0-nano-onnx
+
+python scripts/validate_cohere_onnx.py \
+  --model-dir models/cohere-transcribe-2.0-nano-onnx \
+  --samples /path/to/cohere-transcribe-2.0-nano/tests/samples.json \
+  --languages all
+
+python scripts/package_onnx_model.py \
+  --model-dir models/cohere-transcribe-2.0-nano-onnx \
+  --model-id cohere-transcribe-2.0-nano-onnx \
+  --version v1 \
+  --repo geier/deskscribe-cohere-transcribe-2.0-nano-onnx
+```
+
+`validate_cohere_onnx.py` runs the graphs the way the app does (a NumPy port of the Swift preprocessor, the greedy loop, and the detokenizer) and compares against the reference transcripts shipped in the model repository's `tests/samples.json`. The native engine can be checked with the app binary:
+
+```bash
+DeskScribe.app/Contents/MacOS/DeskScribe --repo-root . \
+  --model cohere-transcribe-2.0-nano-onnx --language de --transcript-mode verbatim \
+  --native-onnx-smoke-test docs/fixtures/test-1-2-3.wav
+```
+
+In Preferences > Model, Cohere models add a language selection (Automatic or one of 14 languages; an explicit language helps short dictations) and a clean/verbatim switch. Clean mode is the default and removes fillers in the model itself.
+
 `nvidia/parakeet-unified-en-0.6b` is not packaged here because it is a unified RNNT model, while the current native runtime supports the Nemo Conformer TDT package family only.
 
 ## Build App

@@ -21,6 +21,7 @@
 		B1000000000000000000000D /* DeskScribeIcon.icns in Resources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000021 /* DeskScribeIcon.icns */; };
 		B1000000000000000000000E /* VocabularySupport.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000022 /* VocabularySupport.swift */; };
 		B1000000000000000000000F /* TranscriptHistoryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000023 /* TranscriptHistoryStore.swift */; };
+		B10000000000000000000013 /* CohereTranscribe.swift in Sources */ = {isa = PBXBuildFile; fileRef = A10000000000000000000026 /* CohereTranscribe.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -41,6 +42,7 @@
 		A10000000000000000000021 /* DeskScribeIcon.icns */ = {isa = PBXFileReference; lastKnownFileType = image.icns; path = Resources/DeskScribeIcon.icns; sourceTree = "<group>"; };
 		A10000000000000000000022 /* VocabularySupport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VocabularySupport.swift; sourceTree = "<group>"; };
 		A10000000000000000000023 /* TranscriptHistoryStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TranscriptHistoryStore.swift; sourceTree = "<group>"; };
+		A10000000000000000000026 /* CohereTranscribe.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CohereTranscribe.swift; sourceTree = "<group>"; };
 		B10000000000000000000010 /* DeskScribe.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = DeskScribe.app; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
@@ -90,6 +92,7 @@
 				A1000000000000000000001F /* DeskScribe-Bridging-Header.h */,
 				A10000000000000000000022 /* VocabularySupport.swift */,
 				A10000000000000000000023 /* TranscriptHistoryStore.swift */,
+				A10000000000000000000026 /* CohereTranscribe.swift */,
 				A10000000000000000000021 /* DeskScribeIcon.icns */,
 			);
 			path = DeskScribe;
@@ -176,6 +179,7 @@
 				B1000000000000000000000B /* TranscriptionRuntime.swift in Sources */,
 				B1000000000000000000000E /* VocabularySupport.swift in Sources */,
 				B1000000000000000000000F /* TranscriptHistoryStore.swift in Sources */,
+				B10000000000000000000013 /* CohereTranscribe.swift in Sources */,
 				B1000000000000000000000C /* NativeONNXBridge.m in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

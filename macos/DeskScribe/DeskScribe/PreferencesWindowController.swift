@@ -69,6 +69,10 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate, N
     private let modelLanguagesLabel = NSTextField(wrappingLabelWithString: "")
     private let modelBestForLabel = NSTextField(wrappingLabelWithString: "")
     private let modelNotesLabel = NSTextField(wrappingLabelWithString: "")
+    private let cohereLanguagePopup = NSPopUpButton()
+    private let cohereCleanCheckbox = NSButton(checkboxWithTitle: "Remove filler words and repetitions (clean transcript)", target: nil, action: nil)
+    private var cohereLanguageRow: NSStackView?
+    private var cohereCleanRow: NSStackView?
     private let restorePasteboardCheckbox = NSButton(checkboxWithTitle: "Restore clipboard after pasting", target: nil, action: nil)
     private let launchAtLoginCheckbox = NSButton(checkboxWithTitle: "Open automatically at login", target: nil, action: nil)
     private let vocabularyTableView = NSTableView()
@@ -242,6 +246,17 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate, N
         stack.addArrangedSubview(row(label: "Languages", control: modelLanguagesLabel))
         stack.addArrangedSubview(row(label: "Best for", control: modelBestForLabel))
         stack.addArrangedSubview(row(label: "Notes", control: modelNotesLabel))
+
+        cohereLanguagePopup.addItems(withTitles: ["Automatic"] + CohereLanguages.all.map(\.name))
+        let languageRow = row(label: "Language", control: cohereLanguagePopup)
+        let cleanRow = row(label: "Transcript", control: cohereCleanCheckbox)
+        cohereLanguageRow = languageRow
+        cohereCleanRow = cleanRow
+        stack.addArrangedSubview(languageRow)
+        stack.addArrangedSubview(cleanRow)
+        cohereLanguagePopup.widthAnchor.constraint(equalToConstant: 220).isActive = true
+        cohereLanguagePopup.toolTip = "Setting the language explicitly improves accuracy for short dictations."
+
         modelPresetPopup.widthAnchor.constraint(equalToConstant: 420).isActive = true
         modelLanguagesLabel.widthAnchor.constraint(equalToConstant: 420).isActive = true
         modelBestForLabel.widthAnchor.constraint(equalToConstant: 420).isActive = true
@@ -386,6 +401,8 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate, N
         updateVocabularyStatus()
         loadLaunchAtLoginState()
         modelPresetPopup.selectItem(withTitle: Self.title(for: model))
+        selectCohereLanguage(AppSettings.cohereLanguage)
+        cohereCleanCheckbox.state = AppSettings.cohereTranscriptMode == .clean ? .on : .off
         updateModelDetails()
         updateModelFieldsVisibility()
         refreshHistory()
@@ -610,7 +627,24 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate, N
         modelNotesLabel.stringValue = preset.notes
     }
 
+    private func selectCohereLanguage(_ code: String) {
+        if let index = CohereLanguages.all.firstIndex(where: { $0.code == code }) {
+            cohereLanguagePopup.selectItem(at: index + 1)
+        } else {
+            cohereLanguagePopup.selectItem(at: 0)
+        }
+    }
+
+    private var selectedCohereLanguage: String {
+        let index = cohereLanguagePopup.indexOfSelectedItem
+        guard index > 0, index - 1 < CohereLanguages.all.count else { return CohereLanguages.autoCode }
+        return CohereLanguages.all[index - 1].code
+    }
+
     private func updateModelFieldsVisibility() {
+        let isCohere = NativeONNXModelPresets.preset(titled: modelPresetPopup.titleOfSelectedItem)?.modelType == .cohereASRv2
+        cohereLanguageRow?.isHidden = !isCohere
+        cohereCleanRow?.isHidden = !isCohere
         let isCustom = modelPresetPopup.titleOfSelectedItem == "Custom"
         modelRepoRow?.isHidden = !isCustom
         modelFileRow?.isHidden = !isCustom
@@ -639,6 +673,8 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate, N
         updateVocabularyStatus()
         restorePasteboardCheckbox.state = AppSettings.defaultRestorePasteboardAfterPaste ? .on : .off
         modelPresetPopup.selectItem(withTitle: Self.defaultModelTitle)
+        selectCohereLanguage(CohereLanguages.autoCode)
+        cohereCleanCheckbox.state = AppSettings.defaultCohereTranscriptMode == .clean ? .on : .off
         updateModelDetails()
         updateModelFieldsVisibility()
     }
@@ -663,6 +699,8 @@ final class PreferencesWindowController: NSWindowController, NSWindowDelegate, N
         AppSettings.model = model
         AppSettings.vocabulary = vocabulary
         AppSettings.restorePasteboardAfterPaste = restorePasteboardCheckbox.state == .on
+        AppSettings.cohereLanguage = selectedCohereLanguage
+        AppSettings.cohereTranscriptMode = cohereCleanCheckbox.state == .on ? .clean : .verbatim
         endCapture()
         if capturedHotKey != previousHotKey || selectedTriggerMode != previousTriggerMode || model != previousModel {
             onSave(capturedHotKey, selectedTriggerMode, model, vocabulary, AppSettings.restorePasteboardAfterPaste)

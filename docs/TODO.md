@@ -15,6 +15,13 @@
 - Fix any preprocessing, tensor shape, or TDT decoding differences found by future fixture comparisons. (The initial fixture currently matches.)
 - Continue native performance work; preprocessing uses Accelerate and decoder buffer reuse is in place, and the encoder path is the main remaining cost.
 
+## Cohere Transcribe 2
+
+- Upload the Nano and 2B packages to `geier/deskscribe-cohere-transcribe-2.0-nano-onnx` and `geier/deskscribe-cohere-transcribe-2.0-onnx` with `docs/huggingface-model-card-cohere.md`.
+- Measure 2B speed and memory on a base M-series Mac and decide whether partial previews should be throttled or disabled for it.
+- Consider offering Cohere Nano as the default model once it has been used in daily dictation for a while.
+- Consider using the model's word timestamp heads later (not exported yet).
+
 ## Future Model Types
 
 - Build a standalone Moonshine benchmark on DeskScribe WAV fixtures, starting with Tiny/Small or `sherpa-onnx-moonshine-tiny-en-int8` and `sherpa-onnx-moonshine-base-en-int8`.

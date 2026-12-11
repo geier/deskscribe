@@ -18,6 +18,18 @@ REQUIRED_FILES = [
     "MODEL_LICENSE.md",
     "mel_fbanks_nemo128.bin",
 ]
+COHERE_REQUIRED_FILES = [
+    "encoder-model.onnx",
+    "decoder-model.onnx",
+    "tokens.json",
+    "config.json",
+    "MODEL_LICENSE.md",
+    "mel_fbanks_cohere128.bin",
+]
+
+
+def required_files_for(model_type: str) -> list[str]:
+    return COHERE_REQUIRED_FILES if model_type == "cohere-asr-v2" else REQUIRED_FILES
 
 
 def parse_args() -> argparse.Namespace:
@@ -44,8 +56,8 @@ def sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
-def validate_model_dir(model_dir: Path) -> None:
-    missing = [name for name in REQUIRED_FILES if not (model_dir / name).exists()]
+def validate_model_dir(model_dir: Path, required_files: list[str]) -> None:
+    missing = [name for name in required_files if not (model_dir / name).exists()]
     if missing:
         raise SystemExit(f"Missing required model files: {', '.join(missing)}")
 
@@ -56,7 +68,7 @@ def package_files(model_dir: Path, archive_path: Path, compression: str) -> None
     if method == zipfile.ZIP_DEFLATED:
         kwargs["compresslevel"] = 6
 
-    files = sorted(path for path in model_dir.iterdir() if path.is_file())
+    files = sorted(path for path in model_dir.iterdir() if path.is_file() and ".float." not in path.name)
     with zipfile.ZipFile(archive_path, "w", **kwargs) as archive:
         for path in files:
             archive.write(path, arcname=path.name)
@@ -67,9 +79,10 @@ def main() -> None:
     model_dir = Path(args.model_dir).expanduser().resolve()
     output_dir = Path(args.output_dir).expanduser().resolve()
     output_dir.mkdir(parents=True, exist_ok=True)
-    validate_model_dir(model_dir)
-
     config = json.loads((model_dir / "config.json").read_text(encoding="utf-8"))
+    model_type = config.get("model_type", "nemo-conformer-tdt")
+    required_files = required_files_for(model_type)
+    validate_model_dir(model_dir, required_files)
     archive_name = f"{args.model_id}-{args.version}.zip"
     archive_path = output_dir / archive_name
     package_files(model_dir, archive_path, args.compression)
@@ -81,7 +94,7 @@ def main() -> None:
         "id": args.model_id,
         "version": args.version,
         "runtime_type": "onnxruntime",
-        "model_type": config.get("model_type", "nemo-conformer-tdt"),
+        "model_type": model_type,
         "archive": archive_name,
         "sha256": archive_sha256,
         "size": archive_path.stat().st_size,
@@ -91,7 +104,7 @@ def main() -> None:
         "license": config.get("license"),
         "license_url": config.get("license_url"),
         "created_at": datetime.now(UTC).isoformat(),
-        "required_files": REQUIRED_FILES,
+        "required_files": required_files,
         "preprocessing": {
             "sample_rate": config.get("sample_rate", 16000),
             "features": config.get("features_size", 128),
@@ -104,6 +117,15 @@ def main() -> None:
             "max_tokens_per_step": config.get("max_tokens_per_step", 10),
         },
     }
+    if model_type == "cohere-asr-v2":
+        manifest["source_model"] = config.get("model_repo")
+        manifest["decoding"] = {
+            "type": "autoregressive_greedy",
+            "blank_token": "<|endoftext|>",
+            "max_tokens_per_step": 1,
+            "max_new_tokens": config["decoder"]["max_new_tokens"],
+        }
+        manifest["quantization"] = config.get("quantization")
     if args.repo:
         manifest["huggingface_repo"] = args.repo
         manifest["archive_url"] = f"https://huggingface.co/{args.repo}/resolve/main/{archive_name}"
